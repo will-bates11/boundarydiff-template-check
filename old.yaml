@@ -1,4 +1,4 @@
 apiVersion: v1
 kind: Service
 metadata: {name: old, namespace: shop}
-spec: {type: LoadBalancer, selector: {app: old}, ports: [{port: 80}]}
+spec: {type: ClusterIP, selector: {app: old}, ports: [{port: 80}]}
