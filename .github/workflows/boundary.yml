@@ -1,0 +1,65 @@
+name: BoundaryDiff Scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  boundary-scan:
+    runs-on: ubuntu-latest
+    env:
+      # The commit that a push replaces. Empty for a pull request.
+      BEFORE_SHA: ${{ github.event.before }}
+      # Path of the policy in your repository. Start from examples/policy.yaml.
+      POLICY_PATH: boundary-policy.yaml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install BoundaryDiff
+        run: python -m pip install "git+https://github.com/will-bates11/BoundaryDiff@v0.51.1"
+      - name: Compare event revisions
+        run: |
+          # A pull request runs on its merge into the base branch. The first
+          # parent of that merge is the base branch, so the comparison holds
+          # what the request changes and nothing that the branch lags behind.
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            base="${GITHUB_SHA}^1"
+          else
+            base="$BEFORE_SHA"
+          fi
+          if ! base_sha="$(git rev-parse --verify --quiet --end-of-options "${base}^{commit}")"; then
+            echo "::error::The base commit is not in the checkout: '${base}'. The first push of a branch has none, and a force push can remove it."
+            exit 1
+          fi
+          echo "BASE_SHA=${base_sha}" >> "$GITHUB_ENV"
+          boundarydiff pr-diff --repo . --base-ref "$base_sha" --head-ref "$GITHUB_SHA" --out artifacts --keep-scan-outputs
+      - name: Check policy gate
+        run: |
+          # The policy comes from the base revision so a change cannot weaken
+          # the gate that reviews it. The job fails until the policy is merged.
+          if ! git cat-file -e "${BASE_SHA}:${POLICY_PATH}"; then
+            echo "::error::The base branch has no ${POLICY_PATH}. Merge the policy first."
+            exit 1
+          fi
+          git show "${BASE_SHA}:${POLICY_PATH}" > "${RUNNER_TEMP}/boundary-policy.yaml"
+          boundarydiff policy --diff artifacts/diff.json --policy "${RUNNER_TEMP}/boundary-policy.yaml" --base-snapshot artifacts/base/boundaries.json --head-snapshot artifacts/head/boundaries.json --report artifacts/policy.md
+      - name: Upload diff artifacts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: boundary-diff
+          path: |
+            artifacts/diff.json
+            artifacts/diff.md
+            artifacts/policy.md
+          if-no-files-found: ignore
